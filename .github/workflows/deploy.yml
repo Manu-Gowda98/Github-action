@@ -1,0 +1,116 @@
+
+name: Three Tier Application CI-CD
+
+on:
+  push:
+    branches:
+      - dev
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-southeast-2
+  ECR_FRONTEND: three-tier-frontend
+  ECR_BACKEND: three-tier-backend
+  EKS_CLUSTER_NAME: three-tier-eks
+  NAMESPACE: three-tier
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Checkout code
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 2. AWS authentication using OIDC
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # 3. Get AWS Account ID
+      - name: Get AWS Account ID
+        run: |
+          echo "ACCOUNT_ID=$(aws sts get-caller-identity \
+            --query Account --output text)" >> $GITHUB_ENV
+
+      # 4. ECR Login
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # 5. Build and Push Frontend
+      - name: Build and Push Frontend
+        run: |
+          docker build \
+            -t $ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_FRONTEND:$GITHUB_SHA \
+            ./application/frontend
+
+          docker push \
+            $ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_FRONTEND:$GITHUB_SHA
+
+      # 6. Build and Push Backend
+      - name: Build and Push Backend
+        run: |
+          docker build \
+            -t $ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_BACKEND:$GITHUB_SHA \
+            ./application/backend
+
+          docker push \
+            $ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_BACKEND:$GITHUB_SHA
+
+      # 7. Configure EKS access
+      - name: Configure EKS
+        run: |
+          aws eks update-kubeconfig \
+            --region $AWS_REGION \
+            --name $EKS_CLUSTER_NAME
+
+      # 8. Create namespace and RDS Secret
+      - name: Configure Kubernetes
+        env:
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+        run: |
+          kubectl apply -f Kubernetes/namespace.yaml
+
+          kubectl create secret generic rds-secret \
+            --namespace $NAMESPACE \
+            --from-literal=DB_HOST="$DB_HOST" \
+            --from-literal=DB_NAME="$DB_NAME" \
+            --from-literal=DB_USER="$DB_USER" \
+            --from-literal=DB_PASSWORD="$DB_PASSWORD" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      # 9. Deploy Frontend
+      - name: Deploy Frontend
+        run: |
+          sed "s|FRONTEND_IMAGE|$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_FRONTEND:$GITHUB_SHA|g" \
+            Kubernetes/frontend.yaml | kubectl apply -f -
+
+      # 10. Deploy Backend
+      - name: Deploy Backend
+        run: |
+          sed "s|BACKEND_IMAGE|$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_BACKEND:$GITHUB_SHA|g" \
+            Kubernetes/backend.yaml | kubectl apply -f -
+
+
+      # 11. Verify deployment
+      - name: Verify Deployment
+        run: |
+          kubectl rollout status deployment/frontend \
+            -n $NAMESPACE --timeout=180s
+
+          kubectl rollout status deployment/backend \
+            -n $NAMESPACE --timeout=180s
+
+          kubectl get pods -n $NAMESPACE
+          kubectl get svc -n $NAMESPACE

@@ -1,0 +1,51 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+    <title>AWS Three Tier Application</title>
+    <style>
+        body {
+            font-family: Arial;
+            text-align: center;
+            margin-top: 100px;
+            background: #f2f4f8;
+        }
+        .container {
+            background: white;
+            padding: 30px;
+            margin: auto;
+            width: 400px;
+            border-radius: 10px;
+        }
+        button {
+            padding: 10px 20px;
+            background: #007bff;
+            color: white;
+            border: none;
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Three Tier Application</h1>
+        <h3>Frontend: Nginx</h3>
+        <p id="result">Click below to check backend and database.</p>
+        <button onclick="checkBackend()">Check Application</button>
+    </div>
+
+    <script>
+        async function checkBackend() {
+            try {
+                const response = await fetch('/api/messages');
+                const data = await response.json();
+                document.getElementById('result').innerText =
+                    data.message + " | " + data.database;
+            } catch (error) {
+                document.getElementById('result').innerText =
+                    "Backend connection failed";
+            }
+        }
+    </script>
+</body>
+</html>
