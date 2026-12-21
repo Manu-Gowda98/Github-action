@@ -16,8 +16,11 @@ spec:
       containers:
         - name: backend
           image: BACKEND_IMAGE
+          imagePullPolicy: IfNotPresent
           ports:
-            - containerPort: 5000
+            - name: http
+              containerPort: 5000
+              protocol: TCP
 
           env:
             - name: DB_HOST
@@ -54,6 +57,7 @@ spec:
             limits:
               cpu: 500m
               memory: 384Mi
+
 ---
 apiVersion: v1
 kind: Service
@@ -65,5 +69,7 @@ spec:
   selector:
     app: backend
   ports:
-    - port: 5000
+    - name: http
+      port: 5000
       targetPort: 5000
+      protocol: TCP
