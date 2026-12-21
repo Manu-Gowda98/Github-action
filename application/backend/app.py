@@ -15,6 +15,13 @@ def home():
 def health():
     return jsonify({"status": "healthy"}), 200
 
+@app.route("/api/messages")
+def messages():
+    return jsonify({
+        "message": "Backend connected successfully",
+        "status": "success"
+    }), 200
+
 @app.route("/db-health")
 def db_health():
     try:
@@ -29,4 +36,7 @@ def db_health():
         conn.close()
         return jsonify({"database": "connected"}), 200
     except Exception as e:
-        return jsonify({"database": "failed", "error": str(e)}), 500
+        return jsonify({
+            "database": "failed",
+            "error": str(e)
+        }), 500
