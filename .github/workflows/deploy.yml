@@ -25,11 +25,21 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+
       # 1. Checkout source code
       - name: Checkout
         uses: actions/checkout@v4
 
-      # 2. Configure AWS credentials
+      # 2. Check Kubernetes manifest files
+      - name: Verify Repository Structure
+        run: |
+          echo "Checking Kubernetes manifests..."
+          ls -la Kubernetes/
+          test -f Kubernetes/namespace.yaml
+          test -f Kubernetes/backend.yaml
+          test -f Kubernetes/frontend.yaml
+
+      # 3. Configure AWS credentials
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -37,52 +47,72 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # 3. Verify AWS authentication
+      # 4. Verify AWS identity
       - name: Verify AWS Identity
         run: |
           aws sts get-caller-identity
 
-      # 4. Login to Amazon ECR
+      # 5. Login to Amazon ECR
       - name: Login to Amazon ECR
         uses: aws-actions/amazon-ecr-login@v2
 
-      # 5. Build and push frontend image
+      # 6. Build and push frontend image
       - name: Build and Push Frontend
         run: |
+          set -euo pipefail
+
           FRONTEND_IMAGE="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_FRONTEND:$GITHUB_SHA"
 
           docker build -t "$FRONTEND_IMAGE" ./application/frontend
           docker push "$FRONTEND_IMAGE"
 
-      # 6. Build and push backend image
+          echo "Frontend image pushed successfully"
+
+      # 7. Build and push backend image
       - name: Build and Push Backend
         run: |
+          set -euo pipefail
+
           BACKEND_IMAGE="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_BACKEND:$GITHUB_SHA"
 
           docker build -t "$BACKEND_IMAGE" ./application/backend
           docker push "$BACKEND_IMAGE"
 
-      # 7. Configure EKS kubeconfig
+          echo "Backend image pushed successfully"
+
+      # 8. Configure EKS kubeconfig
       - name: Configure EKS
         run: |
           aws eks update-kubeconfig \
             --region "$AWS_REGION" \
             --name "$EKS_CLUSTER_NAME"
 
-      # 8. Verify EKS authentication
+      # 9. Verify EKS authentication
       - name: Verify EKS Connection
         run: |
-          echo "Checking EKS connection..."
+          set -euo pipefail
+
+          echo "Checking AWS identity..."
+          aws sts get-caller-identity
+
+          echo "Checking EKS cluster..."
           kubectl cluster-info
+
+          echo "Checking worker nodes..."
           kubectl get nodes
 
-      # 9. Check Kubernetes deployment permissions
+          echo "EKS authentication successful"
+
+      # 10. Verify Kubernetes permissions
       - name: Verify Kubernetes Permissions
         run: |
+          set -euo pipefail
+
           kubectl auth can-i create deployments -n "$NAMESPACE"
+          kubectl auth can-i create services -n "$NAMESPACE"
           kubectl auth can-i create secrets -n "$NAMESPACE"
 
-      # 10. Create namespace and RDS secret
+      # 11. Create namespace and RDS secret
       - name: Configure Kubernetes
         env:
           DB_HOST: ${{ secrets.DB_HOST }}
@@ -92,8 +122,10 @@ jobs:
         run: |
           set -euo pipefail
 
+          echo "Creating Kubernetes namespace..."
           kubectl apply -f Kubernetes/namespace.yaml
 
+          echo "Creating RDS secret..."
           kubectl create secret generic rds-secret \
             --namespace "$NAMESPACE" \
             --from-literal=DB_HOST="$DB_HOST" \
@@ -102,43 +134,55 @@ jobs:
             --from-literal=DB_PASSWORD="$DB_PASSWORD" \
             --dry-run=client -o yaml | kubectl apply -f -
 
-      # 11. Deploy backend
+      # 12. Deploy backend
       - name: Deploy Backend
         run: |
           set -euo pipefail
 
           BACKEND_IMAGE="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_BACKEND:$GITHUB_SHA"
 
+          echo "Deploying backend..."
+
           sed "s|BACKEND_IMAGE|$BACKEND_IMAGE|g" \
             Kubernetes/backend.yaml | kubectl apply -f -
 
-      # 12. Deploy frontend
+      # 13. Verify backend rollout
+      - name: Verify Backend
+        run: |
+          set -euo pipefail
+
+          kubectl rollout status deployment/backend \
+            -n "$NAMESPACE" --timeout=180s
+
+      # 14. Deploy frontend
       - name: Deploy Frontend
         run: |
           set -euo pipefail
 
           FRONTEND_IMAGE="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_FRONTEND:$GITHUB_SHA"
 
+          echo "Deploying frontend..."
+
           sed "s|FRONTEND_IMAGE|$FRONTEND_IMAGE|g" \
             Kubernetes/frontend.yaml | kubectl apply -f -
 
-      # 13. Verify deployment
-      - name: Verify Deployment
+      # 15. Verify frontend rollout
+      - name: Verify Frontend
         run: |
           set -euo pipefail
 
-          echo "Waiting for backend deployment..."
-          kubectl rollout status deployment/backend \
-            -n "$NAMESPACE" --timeout=180s
-
-          echo "Waiting for frontend deployment..."
           kubectl rollout status deployment/frontend \
             -n "$NAMESPACE" --timeout=180s
 
-          echo "Checking pods..."
-          kubectl get pods -n "$NAMESPACE"
+      # 16. Final deployment verification
+      - name: Verify Deployment
+        if: always()
+        run: |
+          echo "Kubernetes Pods:"
+          kubectl get pods -n "$NAMESPACE" || true
 
-          echo "Checking services..."
-          kubectl get svc -n "$NAMESPACE"
+          echo "Kubernetes Services:"
+          kubectl get svc -n "$NAMESPACE" || true
 
-          echo "Deployment completed successfully!"
+          echo "Kubernetes Deployments:"
+          kubectl get deployments -n "$NAMESPACE" || true
